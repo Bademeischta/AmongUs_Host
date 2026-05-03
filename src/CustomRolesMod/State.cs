@@ -23,6 +23,7 @@ namespace CustomRolesMod
         public bool ShieldActive { get; set; }
         public int ShieldUsesLeft { get; set; } = 3;
         public DateTimeOffset LastMoveTime { get; set; }
+        public DateTimeOffset ShieldEndTime { get; set; }
         public string OriginalName { get; set; }
         public uint OriginalHatId { get; set; }
 

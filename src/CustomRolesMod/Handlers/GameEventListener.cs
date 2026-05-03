@@ -190,35 +190,56 @@ namespace CustomRolesMod.Handlers
             var gameCode = game.Code.Code;
             while (game.GameState == GameStates.Running)
             {
-                var gameState = PluginState.GetGame(gameCode);
-                foreach (var player in game.Players)
+                try
                 {
-                    if (gameState.Players.TryGetValue(player.Character.PlayerId, out var state))
+                    var gameState = PluginState.GetGame(gameCode);
+                    foreach (var player in game.Players)
                     {
-                        if (state.ShieldActivationQueued && !state.ShieldActive)
+                        // Robust check: ensure player and character are valid and connected
+                        if (player?.Character == null || player.Client == null) continue;
+
+                        if (gameState.Players.TryGetValue(player.Character.PlayerId, out var state))
                         {
-                            if ((DateTimeOffset.UtcNow - state.LastMoveTime).TotalSeconds >= 0.5)
+                            // 1. Activation logic
+                            if (state.ShieldActivationQueued && !state.ShieldActive)
                             {
-                                state.ShieldActivationQueued = false;
-                                state.ShieldActive = true;
-                                state.ShieldUsesLeft--;
+                                if ((DateTimeOffset.UtcNow - state.LastMoveTime).TotalSeconds >= 0.5)
+                                {
+                                    state.ShieldActivationQueued = false;
+                                    state.ShieldActive = true;
+                                    state.ShieldUsesLeft--;
+                                    state.ShieldEndTime = DateTimeOffset.UtcNow.AddSeconds(5);
 
-                                state.OriginalName = player.Character.PlayerInfo.PlayerName;
-                                state.OriginalHatId = player.Character.PlayerInfo.HatId;
+                                    state.OriginalName = player.Character.PlayerInfo.PlayerName;
+                                    state.OriginalHatId = player.Character.PlayerInfo.HatId;
 
-                                await player.Character.SetNameAsync($"[SCHILD] {state.OriginalName}");
-                                await player.Character.SetHatAsync(27);
+                                    await player.Character.SetNameAsync($"[SCHILD] {state.OriginalName}");
+                                    await player.Character.SetHatAsync(27);
 
-                                _logger.LogInformation($"Shield activated for {state.OriginalName} in {gameCode}. Uses left: {state.ShieldUsesLeft}");
+                                    _logger.LogInformation($"Shield activated for {state.OriginalName} in {gameCode}.");
+                                }
                             }
-                        }
 
-                        if (state.IsTransformed && DateTimeOffset.UtcNow >= state.TransformationEndTime)
-                        {
-                            await RevertAppearance(player.Character, state);
+                            // 2. Duration check (Schildwächter)
+                            if (state.ShieldActive && DateTimeOffset.UtcNow >= state.ShieldEndTime)
+                            {
+                                await RevertAppearance(player.Character, state);
+                                _logger.LogInformation($"Shield expired for {state.OriginalName} in {gameCode}.");
+                            }
+
+                            // 3. Duration check (Illusionist)
+                            if (state.IsTransformed && DateTimeOffset.UtcNow >= state.TransformationEndTime)
+                            {
+                                await RevertAppearance(player.Character, state);
+                            }
                         }
                     }
                 }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, $"Error in RunStationaryCheck for game {gameCode}");
+                }
+
                 await Task.Delay(100);
             }
         }
@@ -226,7 +247,7 @@ namespace CustomRolesMod.Handlers
         private async Task TriggerIllusionistAbility(IGame game, IPlayerControl illusionist, PlayerState state)
         {
             var crewmates = game.Players
-                .Where(p => !p.Character.PlayerInfo.IsImpostor && p.Character.PlayerInfo.IsDead == false)
+                .Where(p => p.Character != null && !p.Character.PlayerInfo.IsImpostor && p.Character.PlayerInfo.IsDead == false)
                 .Select(p => p.Character)
                 .ToList();
 
@@ -257,25 +278,36 @@ namespace CustomRolesMod.Handlers
 
         private async Task RevertAppearance(IPlayerControl player, PlayerState state)
         {
-            if (state.Role == PlayerRole.Schildwaechter && state.ShieldActive)
+            try
             {
-                await player.SetNameAsync(state.OriginalName);
-                await player.SetHatAsync(state.OriginalHatId);
-                state.ShieldActive = false;
+                if (player == null) return;
+
+                if (state.Role == PlayerRole.Schildwaechter && state.ShieldActive)
+                {
+                    await player.SetNameAsync(state.OriginalName);
+                    await player.SetHatAsync(state.OriginalHatId);
+                    state.ShieldActive = false;
+                }
+                else if (state.IsTransformed && state.OriginalAppearance != null)
+                {
+                    await player.SetNameAsync(state.OriginalAppearance.Name);
+                    await player.SetColorAsync(state.OriginalAppearance.Color);
+                    await player.SetHatAsync(state.OriginalAppearance.HatId);
+                    await player.SetSkinAsync(state.OriginalAppearance.SkinId);
+                    await player.SetPetAsync(state.OriginalAppearance.PetId);
+                    state.IsTransformed = false;
+                }
             }
-            else if (state.IsTransformed && state.OriginalAppearance != null)
+            catch (Exception ex)
             {
-                await player.SetNameAsync(state.OriginalAppearance.Name);
-                await player.SetColorAsync(state.OriginalAppearance.Color);
-                await player.SetHatAsync(state.OriginalAppearance.HatId);
-                await player.SetSkinAsync(state.OriginalAppearance.SkinId);
-                await player.SetPetAsync(state.OriginalAppearance.PetId);
-                state.IsTransformed = false;
+                _logger.LogWarning(ex, "Failed to revert appearance for player.");
             }
         }
 
         private async Task SendPrivateMessageAsync(IGame game, IClientPlayer player, string message)
         {
+            if (player?.Character == null || player.Client == null) return;
+
             var writer = game.StartRpc(player.Character.NetId, RpcCalls.Chat, player.Client.Id);
             writer.Write(message);
             await game.FinishRpcAsync(writer, player.Client.Id);
